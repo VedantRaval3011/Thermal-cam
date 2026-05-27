@@ -1,0 +1,19 @@
+# Ignore all DLL files
+*.dll
+
+# Ignore build output directories
+bin/
+obj/
+
+# Ignore user-specific files
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Ignore NuGet packages
+*.nupkg
+packages/
+
+# Ignore VS Code settings
+.vscode/
