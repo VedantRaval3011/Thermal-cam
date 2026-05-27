@@ -1,0 +1,39 @@
+{
+  "Version": 1,
+  "Hash": "5xsKvhIO0UlIjhV6O+XgLlkBm+4nvabL8Yj6oGaorq4=",
+  "Source": "ThermalWebPortal",
+  "BasePath": "_content/ThermalWebPortal",
+  "Mode": "Default",
+  "ManifestType": "Build",
+  "ReferencedProjectsConfiguration": [],
+  "DiscoveryPatterns": [
+    {
+      "Name": "ThermalWebPortal\\wwwroot",
+      "Source": "ThermalWebPortal",
+      "ContentRoot": "C:\\Users\\admin\\Downloads\\TIF(60Hz)_win&&linux_SDK_& Software\\custom_thermal_controller\\thermal_web_portal\\wwwroot\\",
+      "BasePath": "_content/ThermalWebPortal",
+      "Pattern": "**"
+    }
+  ],
+  "Assets": [
+    {
+      "Identity": "C:\\Users\\admin\\Downloads\\TIF(60Hz)_win&&linux_SDK_& Software\\custom_thermal_controller\\thermal_web_portal\\wwwroot\\index.html",
+      "SourceId": "ThermalWebPortal",
+      "SourceType": "Discovered",
+      "ContentRoot": "C:\\Users\\admin\\Downloads\\TIF(60Hz)_win&&linux_SDK_& Software\\custom_thermal_controller\\thermal_web_portal\\wwwroot\\",
+      "BasePath": "_content/ThermalWebPortal",
+      "RelativePath": "index.html",
+      "AssetKind": "All",
+      "AssetMode": "All",
+      "AssetRole": "Primary",
+      "AssetMergeBehavior": "PreferTarget",
+      "AssetMergeSource": "",
+      "RelatedAsset": "",
+      "AssetTraitName": "",
+      "AssetTraitValue": "",
+      "CopyToOutputDirectory": "Never",
+      "CopyToPublishDirectory": "PreserveNewest",
+      "OriginalItemSpec": "wwwroot\\index.html"
+    }
+  ]
+}

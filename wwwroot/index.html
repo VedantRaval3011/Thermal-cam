@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Thermal Camera Portal</title>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 24px; max-width: 1100px; }
+    .card { border: 1px solid #ddd; border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+    .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
+    input, select, button { padding: 8px; }
+    button { cursor: pointer; }
+    pre { background: #111; color: #d6ffd6; padding: 12px; border-radius: 8px; overflow: auto; min-height: 200px; }
+    .small { color: #555; font-size: 13px; }
+    .preview { background: #000; border-radius: 8px; padding: 8px; display: inline-block; }
+    .preview img { display: block; max-width: 100%; height: auto; min-height: 240px; min-width: 320px; }
+    .preview .placeholder { color: #888; padding: 60px 30px; text-align: center; }
+    .status-pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; background: #eee; }
+    .status-pill.live { background: #d6ffd6; color: #1a6b1a; }
+  </style>
+</head>
+<body>
+  <h1>Thermal Camera Web Portal</h1>
+  <p class="small">Connect camera, send SDK commands, and read responses from browser.</p>
+
+  <div class="card">
+    <h3>1) Connect Camera (Control Channel)</h3>
+    <div class="row">
+      <label>PID</label>
+      <input id="pid" value="0x43E2">
+      <label>VID</label>
+      <input id="vid" value="0x3474">
+      <label>Index</label>
+      <input id="idx" type="number" value="0" min="0">
+      <button id="connectBtn">Connect / Start</button>
+      <button id="disconnectBtn">Disconnect</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>2) Live Video Preview (SDK stream)</h3>
+    <div class="row">
+      <label>Width</label>
+      <input id="videoW" type="number" value="640" min="0" style="width:80px">
+      <label>Image Height</label>
+      <input id="videoH" type="number" value="512" min="0" style="width:80px">
+      <label>FPS</label>
+      <input id="videoFps" type="number" value="60" min="1" style="width:60px">
+      <label>Mode</label>
+      <select id="videoMode">
+        <option value="-1" selected>-1: auto (let SDK pick)</option>
+        <option value="3">3: HG 60Hz IMG</option>
+        <option value="2">2: HHG 30Hz IMG</option>
+        <option value="0">0: LG 30Hz TEMP</option>
+        <option value="1">1: HG 30Hz TEMP</option>
+      </select>
+      <label>Timeout ms</label>
+      <input id="videoTimeout" type="number" value="5000" min="500" style="width:80px">
+      <label>Info lines</label>
+      <input id="videoInfo" type="number" value="0" min="0" style="width:60px">
+      <label><input id="videoTemp" type="checkbox"> include temp</label>
+      <label><input id="videoSendPreview" type="checkbox"> send preview cmd</label>
+      <button id="videoStartBtn">Start Preview</button>
+      <button id="videoStopBtn">Stop Preview</button>
+      <span id="videoStatus" class="status-pill">stopped</span>
+    </div>
+    <div class="preview">
+      <div id="previewPlaceholder" class="placeholder">No preview running. Click "Start Preview".</div>
+      <img id="previewImg" style="display:none" alt="Live preview">
+    </div>
+    <p class="small">
+      Defaults for WN2640BULK / TIFSC640 (PID 0x43E2): 640x512 YUYV @ 60fps, mode auto, no info lines, <b>no preview command</b> (camera is auto-image).<br>
+      If you have the variant with 2 info lines (WN2640T profile): set Image Height 512, Info lines 2, FPS 30.<br>
+      Only check "send preview cmd" for non-auto cameras.
+    </p>
+  </div>
+
+  <div class="card">
+    <h3>3) Send Command</h3>
+    <div class="row">
+      <select id="command">
+        <option value="get-name">get-name</option>
+        <option value="get-fw">get-fw</option>
+        <option value="get-temp">get-temp</option>
+        <option value="get-fps">get-fps</option>
+        <option value="set-fps">set-fps</option>
+        <option value="ffc">ffc</option>
+        <option value="get-palette">get-palette</option>
+        <option value="set-palette">set-palette</option>
+      </select>
+      <label>Value (for set-fps / set-palette)</label>
+      <input id="value" type="number" placeholder="example: 60">
+      <button id="sendBtn">Send</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3>Response Log</h3>
+    <pre id="log"></pre>
+  </div>
+
+  <script>
+    const logNode = document.getElementById("log");
+
+    function parseHexOrDec(value) {
+      const text = String(value).trim().toLowerCase();
+      if (text.startsWith("0x")) {
+        return Number.parseInt(text.slice(2), 16);
+      }
+      return Number.parseInt(text, 10);
+    }
+
+    function logLine(title, payload) {
+      const stamp = new Date().toLocaleTimeString();
+      const line = `[${stamp}] ${title}\n${JSON.stringify(payload, null, 2)}\n\n`;
+      logNode.textContent = line + logNode.textContent;
+    }
+
+    async function postJson(url, body) {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+      });
+      const raw = await res.text();
+      let data = {};
+      try {
+        data = raw ? JSON.parse(raw) : {};
+      } catch {
+        data = { success: false, message: raw || "Unknown server error" };
+      }
+      if (!res.ok) {
+        throw data;
+      }
+      return data;
+    }
+
+    document.getElementById("connectBtn").addEventListener("click", async () => {
+      try {
+        const payload = {
+          pid: parseHexOrDec(document.getElementById("pid").value),
+          vid: parseHexOrDec(document.getElementById("vid").value),
+          index: Number.parseInt(document.getElementById("idx").value, 10)
+        };
+        const data = await postJson("/api/camera/connect", payload);
+        logLine("CONNECT OK", data);
+      } catch (err) {
+        logLine("CONNECT ERROR", err);
+      }
+    });
+
+    document.getElementById("disconnectBtn").addEventListener("click", async () => {
+      try {
+        const data = await postJson("/api/camera/disconnect", {});
+        logLine("DISCONNECT OK", data);
+      } catch (err) {
+        logLine("DISCONNECT ERROR", err);
+      }
+    });
+
+    document.getElementById("sendBtn").addEventListener("click", async () => {
+      try {
+        const command = document.getElementById("command").value;
+        const rawValue = document.getElementById("value").value.trim();
+        const body = { command };
+        if (rawValue !== "") {
+          body.value = Number.parseInt(rawValue, 10);
+        }
+        const data = await postJson("/api/camera/command", body);
+        logLine(`COMMAND OK (${command})`, data);
+      } catch (err) {
+        logLine("COMMAND ERROR", err);
+      }
+    });
+
+    const previewImg = document.getElementById("previewImg");
+    const previewPlaceholder = document.getElementById("previewPlaceholder");
+    const videoStatus = document.getElementById("videoStatus");
+
+    function showPreviewLive(running) {
+      if (running) {
+        previewImg.src = "/api/video/stream?ts=" + Date.now();
+        previewImg.style.display = "block";
+        previewPlaceholder.style.display = "none";
+        videoStatus.textContent = "live";
+        videoStatus.classList.add("live");
+      } else {
+        previewImg.removeAttribute("src");
+        previewImg.style.display = "none";
+        previewPlaceholder.style.display = "block";
+        videoStatus.textContent = "stopped";
+        videoStatus.classList.remove("live");
+      }
+    }
+
+    document.getElementById("videoStartBtn").addEventListener("click", async () => {
+      try {
+        const body = {
+          width: Number.parseInt(document.getElementById("videoW").value, 10) || 640,
+          height: Number.parseInt(document.getElementById("videoH").value, 10) || 512,
+          fps: Number.parseInt(document.getElementById("videoFps").value, 10) || 60,
+          includeTemp: document.getElementById("videoTemp").checked,
+          infoLines: Number.parseInt(document.getElementById("videoInfo").value, 10) || 0,
+          mode: Number.parseInt(document.getElementById("videoMode").value, 10),
+          timeoutMs: Number.parseInt(document.getElementById("videoTimeout").value, 10) || 5000,
+          sendPreviewCmd: document.getElementById("videoSendPreview").checked
+        };
+        const data = await postJson("/api/video/start", body);
+        logLine("VIDEO START OK", data);
+        showPreviewLive(true);
+      } catch (err) {
+        logLine("VIDEO START ERROR", err);
+        showPreviewLive(false);
+      }
+    });
+
+    document.getElementById("videoStopBtn").addEventListener("click", async () => {
+      try {
+        const data = await postJson("/api/video/stop", {});
+        logLine("VIDEO STOP OK", data);
+      } catch (err) {
+        logLine("VIDEO STOP ERROR", err);
+      } finally {
+        showPreviewLive(false);
+      }
+    });
+
+    fetch("/api/health")
+      .then((res) => res.json())
+      .then((data) => logLine("PORTAL READY", data))
+      .catch((err) => logLine("HEALTH ERROR", err));
+  </script>
+</body>
+</html>

@@ -1,0 +1,25 @@
+{
+  "Files": [
+    {
+      "Id": "C:\\Users\\admin\\Downloads\\TIF(60Hz)_win&&linux_SDK_& Software\\custom_thermal_controller\\thermal_web_portal\\wwwroot\\index.html",
+      "PackagePath": "staticwebassets\\index.html"
+    },
+    {
+      "Id": "obj\\Debug\\net8.0\\staticwebassets\\msbuild.ThermalWebPortal.Microsoft.AspNetCore.StaticWebAssets.props",
+      "PackagePath": "build\\Microsoft.AspNetCore.StaticWebAssets.props"
+    },
+    {
+      "Id": "obj\\Debug\\net8.0\\staticwebassets\\msbuild.build.ThermalWebPortal.props",
+      "PackagePath": "build\\ThermalWebPortal.props"
+    },
+    {
+      "Id": "obj\\Debug\\net8.0\\staticwebassets\\msbuild.buildMultiTargeting.ThermalWebPortal.props",
+      "PackagePath": "buildMultiTargeting\\ThermalWebPortal.props"
+    },
+    {
+      "Id": "obj\\Debug\\net8.0\\staticwebassets\\msbuild.buildTransitive.ThermalWebPortal.props",
+      "PackagePath": "buildTransitive\\ThermalWebPortal.props"
+    }
+  ],
+  "ElementsToRemove": []
+}

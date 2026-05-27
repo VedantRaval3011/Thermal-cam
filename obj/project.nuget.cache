@@ -1,0 +1,13 @@
+{
+  "version": 2,
+  "dgSpecHash": "5OEo5CFQ7etQxdeckjkyw7H89tmOKC5j011YbnU7be3gk/H1g+SlEWRfpQUUc2B/N2Am4jpu+wMaPBj8Zn74Fw==",
+  "success": true,
+  "projectFilePath": "C:\\Users\\admin\\Downloads\\TIF(60Hz)_win&&linux_SDK_& Software\\custom_thermal_controller\\thermal_web_portal\\ThermalWebPortal.csproj",
+  "expectedPackageFiles": [
+    "C:\\Users\\admin\\.nuget\\packages\\opencvsharp4\\4.10.0.20241108\\opencvsharp4.4.10.0.20241108.nupkg.sha512",
+    "C:\\Users\\admin\\.nuget\\packages\\opencvsharp4.runtime.win\\4.10.0.20241108\\opencvsharp4.runtime.win.4.10.0.20241108.nupkg.sha512",
+    "C:\\Users\\admin\\.nuget\\packages\\system.memory\\4.5.5\\system.memory.4.5.5.nupkg.sha512",
+    "C:\\Users\\admin\\.nuget\\packages\\system.runtime.compilerservices.unsafe\\6.0.0\\system.runtime.compilerservices.unsafe.6.0.0.nupkg.sha512"
+  ],
+  "logs": []
+}
