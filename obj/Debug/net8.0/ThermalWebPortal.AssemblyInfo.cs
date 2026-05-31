@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("ThermalWebPortal")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+2efa7c34ce15634b0287e6e562c4a3cb31b16d66")]
 [assembly: System.Reflection.AssemblyProductAttribute("ThermalWebPortal")]
 [assembly: System.Reflection.AssemblyTitleAttribute("ThermalWebPortal")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

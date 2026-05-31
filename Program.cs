@@ -35,6 +35,36 @@ app.MapPost("/api/camera/command", (CommandRequest request, CameraGateway gatewa
     return result.Success ? Results.Ok(result) : Results.BadRequest(result);
 });
 
+app.MapGet("/api/camera/palettes", (CameraGateway gateway) =>
+{
+    var result = gateway.GetPalettes();
+    return result.Success ? Results.Ok(result) : Results.BadRequest(result);
+});
+
+app.MapPost("/api/camera/palette", (PaletteRequest request, CameraGateway gateway) =>
+{
+    var result = gateway.SetPalette(request.Name, request.Index);
+    return result.Success ? Results.Ok(result) : Results.BadRequest(result);
+});
+
+app.MapGet("/api/camera/image-settings", (CameraGateway gateway) =>
+{
+    var result = gateway.GetImageSettings();
+    return result.Success ? Results.Ok(result) : Results.BadRequest(result);
+});
+
+app.MapPost("/api/camera/image-settings", (ImageSettingsRequest request, CameraGateway gateway) =>
+{
+    var result = gateway.UpdateImageSettings(request);
+    return result.Success ? Results.Ok(result) : Results.BadRequest(result);
+});
+
+app.MapPost("/api/temperature/point", (PointTempRequest request, CameraGateway gateway) =>
+{
+    var result = gateway.GetPointTemperature(request.X, request.Y);
+    return result.Success ? Results.Ok(result) : Results.BadRequest(result);
+});
+
 app.MapPost("/api/video/start", (VideoStartRequest request, CameraGateway gateway) =>
 {
     var width = request.Width ?? 640;
@@ -81,7 +111,22 @@ app.Run();
 
 internal sealed class CameraGateway
 {
+    private delegate int IntGetter(IntPtr handle, out int value);
     private const int MaxConsecutiveFrameFailures = 5;
+    private const int JpegQuality = 100;
+    private static readonly string[] CanonicalPalettes =
+    {
+        "white_hot",
+        "sepia",
+        "rainbow",
+        "ironhead",
+        "glimmer",
+        "aurora",
+        "red_hot",
+        "jungle",
+        "medical",
+        "black_hot"
+    };
     private readonly object _sync = new();
     private readonly VideoGateway _video;
     private CameraSession? _session;
@@ -93,6 +138,9 @@ internal sealed class CameraGateway
     private int _streamFps;
     private bool _streamIncludesTemp;
     private int _streamInfoLines;
+    private int _streamMode = -1;
+    private int _streamTimeoutMs = 5000;
+    private bool _streamSendPreviewCmd;
 
     public CameraGateway(VideoGateway video)
     {
@@ -190,6 +238,323 @@ internal sealed class CameraGateway
                 "set-palette" => SetPalette(_session, value),
                 _ => new ApiResult(false, $"Unsupported command: {command}")
             };
+        }
+    }
+
+    public ApiResult GetPalettes()
+    {
+        lock (_sync)
+        {
+            if (_session == null)
+            {
+                return new ApiResult(false, "Camera is not connected. Connect first.");
+            }
+
+            var list = ReadPaletteList(_session);
+            var currentRet = Native.basic_palette_idx_get(_session.CommandHandle, out var currentIndex);
+            if (currentRet != Native.IRLIB_SUCCESS)
+            {
+                return new ApiResult(false, "get-palette failed", null, currentRet);
+            }
+
+            var active = list.FirstOrDefault(x => x.Index == currentIndex)?.Name ?? $"palette-{currentIndex}";
+            return new ApiResult(true, "OK", new { currentIndex, currentName = active, palettes = list });
+        }
+    }
+
+    public ApiResult SetPalette(string? name, int? index)
+    {
+        lock (_sync)
+        {
+            if (_session == null)
+            {
+                return new ApiResult(false, "Camera is not connected. Connect first.");
+            }
+
+            if (!TryResolvePaletteIndex(_session, name, index, out var targetIndex, out var targetName))
+            {
+                return new ApiResult(false, "Unknown palette. Use /api/camera/palettes to list supported palettes.");
+            }
+
+            if (_streamThread == null)
+            {
+                var ret = Native.basic_palette_idx_set(_session.CommandHandle, targetIndex);
+                return ret == Native.IRLIB_SUCCESS
+                    ? new ApiResult(true, "Palette updated", new { palette = targetIndex, name = targetName })
+                    : new ApiResult(false, "set-palette failed", null, ret);
+            }
+
+            var resume = new StreamResumeConfig(
+                _streamWidth,
+                _streamImageHeight,
+                _streamFps,
+                _streamIncludesTemp,
+                _streamInfoLines,
+                _streamMode,
+                _streamTimeoutMs,
+                _streamSendPreviewCmd);
+
+            InternalStopStream();
+            var paletteRet = Native.basic_palette_idx_set(_session.CommandHandle, targetIndex);
+            if (paletteRet != Native.IRLIB_SUCCESS)
+            {
+                var restore = StartStream(
+                    resume.Width,
+                    resume.ImageHeight,
+                    resume.Fps,
+                    resume.IncludeTemp,
+                    resume.InfoLines,
+                    resume.Mode,
+                    resume.TimeoutMs,
+                    resume.SendPreviewCmd);
+
+                return new ApiResult(false, "set-palette failed (preview restore attempted)", new
+                {
+                    palette = targetIndex,
+                    name = targetName,
+                    previewRestored = restore.Success,
+                    restoreMessage = restore.Message
+                }, paletteRet);
+            }
+
+            var restart = StartStream(
+                resume.Width,
+                resume.ImageHeight,
+                resume.Fps,
+                resume.IncludeTemp,
+                resume.InfoLines,
+                resume.Mode,
+                resume.TimeoutMs,
+                resume.SendPreviewCmd);
+
+            if (!restart.Success)
+            {
+                return new ApiResult(false, "Palette updated, but failed to restart preview", new
+                {
+                    palette = targetIndex,
+                    name = targetName,
+                    restartMessage = restart.Message,
+                    restartData = restart.Data
+                }, restart.Code);
+            }
+
+            return new ApiResult(true, "Palette updated and preview restarted", new
+            {
+                palette = targetIndex,
+                name = targetName,
+                restarted = true,
+                stream = restart.Data
+            });
+        }
+    }
+
+    public ApiResult GetImageSettings()
+    {
+        lock (_sync)
+        {
+            if (_session == null)
+            {
+                return new ApiResult(false, "Camera is not connected. Connect first.");
+            }
+
+            var data = new Dictionary<string, object?>();
+            var errors = new Dictionary<string, int>();
+
+            ReadIntSetting(_session.CommandHandle, "brightness", Native.basic_current_brightness_level_get, data, errors);
+            ReadIntSetting(_session.CommandHandle, "contrast", Native.basic_current_contrast_level_get, data, errors);
+            ReadIntSetting(_session.CommandHandle, "snr", Native.basic_space_noise_reduce_level_get, data, errors);
+            ReadIntSetting(_session.CommandHandle, "tnr", Native.basic_time_noise_reduce_level_get, data, errors);
+            ReadIntSetting(_session.CommandHandle, "dde", Native.basic_current_detail_enhance_level_get, data, errors);
+            ReadIntSetting(_session.CommandHandle, "gamma", Native.basic_current_gamma_level_get, data, errors);
+            ReadIntSetting(_session.CommandHandle, "sceneMode", Native.basic_scene_mode_get, data, errors);
+            ReadIntSetting(_session.CommandHandle, "paletteIndex", Native.basic_palette_idx_get, data, errors);
+
+            var zoomRet = Native.basic_center_zoom_get(_session.CommandHandle, out var zoom);
+            if (zoomRet == Native.IRLIB_SUCCESS) data["zoom"] = zoom;
+            else errors["zoom"] = zoomRet;
+
+            var mirrorRet = Native.basic_mirror_and_flip_status_get(_session.CommandHandle, out var mirrorFlip);
+            if (mirrorRet == Native.IRLIB_SUCCESS)
+            {
+                data["mirror"] = mirrorFlip is 1 or 3;
+                data["flip"] = mirrorFlip is 2 or 3;
+            }
+            else
+            {
+                errors["mirrorFlip"] = mirrorRet;
+            }
+
+            if (data.TryGetValue("paletteIndex", out var paletteObj) && paletteObj is int paletteIndex)
+            {
+                var palettes = ReadPaletteList(_session);
+                data["paletteName"] = palettes.FirstOrDefault(x => x.Index == paletteIndex)?.Name ?? $"palette-{paletteIndex}";
+            }
+
+            data["streaming"] = _streamThread != null;
+            data["readErrors"] = errors;
+            return new ApiResult(true, "OK", data);
+        }
+    }
+
+    public ApiResult UpdateImageSettings(ImageSettingsRequest request)
+    {
+        lock (_sync)
+        {
+            if (_session == null)
+            {
+                return new ApiResult(false, "Camera is not connected. Connect first.");
+            }
+
+            var changed = new Dictionary<string, object?>();
+            var cmd = _session.CommandHandle;
+
+            var brightnessRet = TryApplyPercentSetting("brightness", request.Brightness, Native.basic_image_brightness_level_set, changed, cmd);
+            if (brightnessRet != Native.IRLIB_SUCCESS) return new ApiResult(false, "brightness update failed", null, brightnessRet);
+
+            var contrastRet = TryApplyPercentSetting("contrast", request.Contrast, Native.basic_image_contrast_level_set, changed, cmd);
+            if (contrastRet != Native.IRLIB_SUCCESS) return new ApiResult(false, "contrast update failed", null, contrastRet);
+
+            var snrRet = TryApplyPercentSetting("snr", request.Snr, Native.basic_space_noise_reduce_level_set, changed, cmd);
+            if (snrRet != Native.IRLIB_SUCCESS) return new ApiResult(false, "snr update failed", null, snrRet);
+
+            var tnrRet = TryApplyPercentSetting("tnr", request.Tnr, Native.basic_time_noise_reduce_level_set, changed, cmd);
+            if (tnrRet != Native.IRLIB_SUCCESS) return new ApiResult(false, "tnr update failed", null, tnrRet);
+
+            var ddeRet = TryApplyPercentSetting("dde", request.Dde, Native.basic_image_detail_enhance_level_set, changed, cmd);
+            if (ddeRet != Native.IRLIB_SUCCESS) return new ApiResult(false, "dde update failed", null, ddeRet);
+
+            var gammaRet = TryApplyPercentSetting("gamma", request.Gamma, Native.basic_gamma_rate_set, changed, cmd);
+            if (gammaRet != Native.IRLIB_SUCCESS) return new ApiResult(false, "gamma update failed", null, gammaRet);
+
+            if (request.Zoom.HasValue)
+            {
+                if (request.Zoom.Value < 0.0f || request.Zoom.Value > 8.0f)
+                {
+                    return new ApiResult(false, "zoom must be between 0.0 and 8.0");
+                }
+
+                if (request.Zoom.Value <= 0.0f)
+                {
+                    // 0 means keep/reset UI value without forcing SDK zoom set.
+                    changed["zoom"] = 0.0f;
+                }
+                else
+                {
+                    var ret = Native.basic_center_zoom_set(cmd, request.Zoom.Value);
+                    if (ret != Native.IRLIB_SUCCESS) return new ApiResult(false, "zoom update failed", null, ret);
+                    changed["zoom"] = request.Zoom.Value;
+                }
+            }
+
+            if (request.SceneMode.HasValue)
+            {
+                var ret = Native.basic_scene_mode_set(cmd, request.SceneMode.Value);
+                if (ret != Native.IRLIB_SUCCESS) return new ApiResult(false, "scene mode update failed", null, ret);
+                changed["sceneMode"] = request.SceneMode.Value;
+            }
+
+            if (request.Mirror.HasValue || request.Flip.HasValue)
+            {
+                var stateRet = Native.basic_mirror_and_flip_status_get(cmd, out var mirrorFlipState);
+                if (stateRet != Native.IRLIB_SUCCESS) return new ApiResult(false, "cannot read current mirror/flip state", null, stateRet);
+
+                var mirror = request.Mirror ?? (mirrorFlipState is 1 or 3);
+                var flip = request.Flip ?? (mirrorFlipState is 2 or 3);
+                var targetState = mirror && flip ? 3 : mirror ? 1 : flip ? 2 : 0;
+                var setRet = Native.basic_mirror_and_flip_status_set(cmd, targetState);
+                if (setRet != Native.IRLIB_SUCCESS) return new ApiResult(false, "mirror/flip update failed", null, setRet);
+                changed["mirror"] = mirror;
+                changed["flip"] = flip;
+            }
+
+            if (!string.IsNullOrWhiteSpace(request.PaletteName) || request.PaletteIndex.HasValue)
+            {
+                var paletteResult = SetPalette(request.PaletteName, request.PaletteIndex);
+                if (!paletteResult.Success) return paletteResult;
+                changed["palette"] = paletteResult.Data;
+            }
+
+            return new ApiResult(true, "Image settings updated", changed);
+        }
+    }
+
+    public ApiResult GetPointTemperature(int x, int y)
+    {
+        lock (_sync)
+        {
+            if (_session == null)
+            {
+                return new ApiResult(false, "Camera is not connected. Connect first.");
+            }
+
+            if (_streamThread == null)
+            {
+                return new ApiResult(false, "Preview is not running. Start preview first.");
+            }
+
+            var width = _streamWidth > 0 ? _streamWidth : 640;
+            var height = _streamImageHeight > 0 ? _streamImageHeight : 512;
+            if (x < 0 || y < 0 || x >= width || y >= height)
+            {
+                return new ApiResult(false, $"Point out of range. Valid range is x:[0,{width - 1}], y:[0,{height - 1}].");
+            }
+
+            var mapX = x;
+            var mapY = y;
+            var mirrorFlipRet = Native.basic_mirror_and_flip_status_get(_session.CommandHandle, out var mirrorFlipState);
+            if (mirrorFlipRet == Native.IRLIB_SUCCESS)
+            {
+                var mirror = mirrorFlipState is 1 or 3;
+                var flip = mirrorFlipState is 2 or 3;
+                if (mirror) mapX = width - 1 - mapX;
+                if (flip) mapY = height - 1 - mapY;
+            }
+
+            var point = new Native.IrcmdPoint
+            {
+                x = (ushort)mapX,
+                y = (ushort)mapY
+            };
+
+            var pointRet = Native.basic_point_temp_info_get(_session.CommandHandle, point, out var pointTempRaw);
+            if (pointRet != Native.IRLIB_SUCCESS)
+            {
+                return new ApiResult(false, "point temperature read failed", null, pointRet);
+            }
+
+            // Use a small neighborhood average to avoid unstable single-pixel spikes.
+            const int radius = 2;
+            var sx = Math.Max(0, mapX - radius);
+            var sy = Math.Max(0, mapY - radius);
+            var ex = Math.Min(width - 1, mapX + radius);
+            var ey = Math.Min(height - 1, mapY + radius);
+            var rect = new Native.IrcmdRect
+            {
+                start_point = new Native.IrcmdPoint { x = (ushort)sx, y = (ushort)sy },
+                end_point = new Native.IrcmdPoint { x = (ushort)ex, y = (ushort)ey }
+            };
+
+            var rectRet = Native.basic_rect_temp_info_get(_session.CommandHandle, rect, out var rectTempInfo);
+            var avgTemp = rectRet == Native.IRLIB_SUCCESS ? rectTempInfo.ave_temp : pointTempRaw;
+            var maxTemp = rectRet == Native.IRLIB_SUCCESS ? rectTempInfo.max_min_temp_info.max_temp : pointTempRaw;
+            var minTemp = rectRet == Native.IRLIB_SUCCESS ? rectTempInfo.max_min_temp_info.min_temp : pointTempRaw;
+
+            return new ApiResult(true, "OK", new
+            {
+                x,
+                y,
+                measuredX = mapX,
+                measuredY = mapY,
+                mirrorFlipState = mirrorFlipRet == Native.IRLIB_SUCCESS ? mirrorFlipState : -1,
+                tempC = pointTempRaw,
+                pointTempRaw = pointTempRaw,
+                areaAvgTempC = avgTemp,
+                areaMinTempC = minTemp,
+                areaMaxTempC = maxTemp,
+                areaSize = $"{ex - sx + 1}x{ey - sy + 1}",
+                source = "Camera SDK command channel (basic_point_temp_info_get + basic_rect_temp_info_get)",
+                note = "Displayed tempC is direct SDK point temperature (unmodified). Area stats are additional SDK reads."
+            });
         }
     }
 
@@ -293,9 +658,12 @@ internal sealed class CameraGateway
             _streamFps = fps;
             _streamIncludesTemp = includeTemp;
             _streamInfoLines = infoLines;
+            _streamMode = mode;
+            _streamTimeoutMs = timeoutMs;
+            _streamSendPreviewCmd = sendPreviewCmd;
         }
 
-        _video.NotifyStreamStarted(width, imageHeight);
+        _video.NotifyStreamStarted(width, imageHeight, fps);
         thread.Start();
 
         return new ApiResult(true, "Stream started",
@@ -346,15 +714,13 @@ internal sealed class CameraGateway
     private void StreamLoop(CameraSession session, int width, int imageHeight, int totalHeight, int frameSize, CancellationToken token)
     {
         var rawBuf = Marshal.AllocHGlobal(frameSize);
-        var imageByteSize = width * imageHeight * 2;
-        var managed = new byte[imageByteSize];
-        var jpegParams = new int[] { (int)ImwriteFlags.JpegQuality, 80 };
+        var jpegParams = new int[] { (int)ImwriteFlags.JpegQuality, JpegQuality, (int)ImwriteFlags.JpegOptimize, 1 };
         var failures = 0;
         string? streamError = null;
 
         try
         {
-            using var yuyv = new Mat(imageHeight, width, MatType.CV_8UC2);
+            using var yuyv = Mat.FromPixelData(imageHeight, width, MatType.CV_8UC2, rawBuf);
             using var bgr = new Mat();
 
             while (!token.IsCancellationRequested)
@@ -389,8 +755,6 @@ internal sealed class CameraGateway
                 }
 
                 failures = 0;
-                Marshal.Copy(rawBuf, managed, 0, imageByteSize);
-                Marshal.Copy(managed, 0, yuyv.Data, imageByteSize);
                 Cv2.CvtColor(yuyv, bgr, ColorConversionCodes.YUV2BGR_YUYV);
                 Cv2.ImEncode(".jpg", bgr, out var jpeg, jpegParams);
                 _video.SetLatestJpeg(jpeg);
@@ -439,6 +803,171 @@ internal sealed class CameraGateway
     private static bool ChangesVideoOutput(string command)
     {
         return command is "set-fps" or "set-palette";
+    }
+
+    private sealed record StreamResumeConfig(
+        int Width,
+        int ImageHeight,
+        int Fps,
+        bool IncludeTemp,
+        int InfoLines,
+        int Mode,
+        int TimeoutMs,
+        bool SendPreviewCmd);
+
+    private static int TryApplyPercentSetting(string key, int? value, Func<IntPtr, int, int> setter, IDictionary<string, object?> changed, IntPtr cmdHandle)
+    {
+        if (!value.HasValue)
+        {
+            return Native.IRLIB_SUCCESS;
+        }
+
+        if (value.Value < 0 || value.Value > 100)
+        {
+            return -1;
+        }
+
+        var ret = setter(cmdHandle, value.Value);
+        if (ret == Native.IRLIB_SUCCESS)
+        {
+            changed[key] = value.Value;
+        }
+        return ret;
+    }
+
+    private static void ReadIntSetting(IntPtr cmdHandle, string key, IntGetter getter, IDictionary<string, object?> values, IDictionary<string, int> errors)
+    {
+        var ret = getter(cmdHandle, out var value);
+        if (ret == Native.IRLIB_SUCCESS)
+        {
+            values[key] = value;
+        }
+        else
+        {
+            errors[key] = ret;
+        }
+    }
+
+    private static bool TryResolvePaletteIndex(CameraSession session, string? name, int? index, out int targetIndex, out string targetName)
+    {
+        targetIndex = -1;
+        targetName = string.Empty;
+
+        var all = ReadPaletteList(session);
+        if (index.HasValue)
+        {
+            targetIndex = index.Value;
+            var selectedIndex = targetIndex;
+            targetName = all.FirstOrDefault(x => x.Index == selectedIndex)?.Name ?? $"palette-{targetIndex}";
+            return targetIndex >= 0;
+        }
+
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return false;
+        }
+
+        var normalized = NormalizePaletteName(name);
+        var alias = BuildPaletteAliasMap(all);
+        if (alias.TryGetValue(normalized, out var preferredIndex))
+        {
+            targetIndex = preferredIndex;
+            var selectedIndex = targetIndex;
+            targetName = all.FirstOrDefault(x => x.Index == selectedIndex)?.Name ?? name.Trim();
+            return true;
+        }
+
+        var canonicalIdx = Array.FindIndex(CanonicalPalettes, p => NormalizePaletteName(p) == normalized);
+        if (canonicalIdx >= 0 && canonicalIdx < all.Count)
+        {
+            var fallback = all.OrderBy(p => p.Index).ElementAt(canonicalIdx);
+            targetIndex = fallback.Index;
+            targetName = fallback.Name;
+            return true;
+        }
+
+        var match = all.FirstOrDefault(p => NormalizePaletteName(p.Name) == normalized);
+        if (match is not null)
+        {
+            targetIndex = match.Index;
+            targetName = match.Name;
+            return true;
+        }
+
+        return false;
+    }
+
+    private static Dictionary<string, int> BuildPaletteAliasMap(IReadOnlyCollection<PaletteItem> palettes)
+    {
+        var map = palettes.ToDictionary(p => NormalizePaletteName(p.Name), p => p.Index, StringComparer.Ordinal);
+
+        void AddIfFound(string alias, params string[] hints)
+        {
+            if (map.ContainsKey(alias))
+            {
+                return;
+            }
+
+            var match = palettes.FirstOrDefault(p =>
+            {
+                var normalized = NormalizePaletteName(p.Name);
+                return hints.Any(h => normalized.Contains(h, StringComparison.Ordinal));
+            });
+
+            if (match is not null)
+            {
+                map[alias] = match.Index;
+            }
+        }
+
+        AddIfFound("whitehot", "whitehot", "white");
+        AddIfFound("blackhot", "blackhot", "black");
+        AddIfFound("rainbow", "rainbow");
+        AddIfFound("sepia", "sepia");
+        AddIfFound("ironhead", "iron", "hotiron");
+        AddIfFound("glimmer", "glimmer");
+        AddIfFound("aurora", "aurora", "aroura", "auroura");
+        AddIfFound("aroura", "aurora", "aroura", "auroura");
+        AddIfFound("redhot", "redhot", "red");
+        AddIfFound("jungle", "jungle");
+        AddIfFound("medical", "medical", "med");
+        AddIfFound("iron", "iron", "hotiron");
+        return map;
+    }
+
+    private static List<PaletteItem> ReadPaletteList(CameraSession session)
+    {
+        var list = new Dictionary<int, PaletteItem>();
+
+        var paletteNumRet = Native.basic_palette_num_get(session.CommandHandle, out var count);
+        if (paletteNumRet == Native.IRLIB_SUCCESS && count > 0)
+        {
+            for (var i = 0; i < count; i++)
+            {
+                var nameBuffer = new StringBuilder(32);
+                var nameRet = Native.basic_palette_name_get(session.CommandHandle, i, nameBuffer);
+                if (nameRet == Native.IRLIB_SUCCESS)
+                {
+                    var sdkName = nameBuffer.ToString().Trim();
+                    if (!string.IsNullOrWhiteSpace(sdkName))
+                    {
+                        list[i] = new PaletteItem(i, sdkName);
+                    }
+                }
+            }
+        }
+
+        if (list.Count > 0)
+        {
+            return list.Values.OrderBy(p => p.Index).ToList();
+        }
+
+        return CanonicalPalettes.Select((name, i) => new PaletteItem(i, name)).ToList();
+    }
+
+    private static string NormalizePaletteName(string value)
+    {
+        return new string(value.Where(c => !char.IsWhiteSpace(c) && c != '_' && c != '-').ToArray()).ToLowerInvariant();
     }
 
     private static ApiResult GetName(CameraSession session)
@@ -687,6 +1216,36 @@ internal static class Native
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    public struct IrcmdPoint
+    {
+        public ushort x;
+        public ushort y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct IrcmdRect
+    {
+        public IrcmdPoint start_point;
+        public IrcmdPoint end_point;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MaxMinTempInfo
+    {
+        public float max_temp;
+        public float min_temp;
+        public IrcmdPoint max_temp_point;
+        public IrcmdPoint min_temp_point;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct LineRectTempInfo
+    {
+        public float ave_temp;
+        public MaxMinTempInfo max_min_temp_info;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     public struct VideoOutputInfo
     {
         public int video_output_status;
@@ -847,6 +1406,72 @@ internal static class Native
     public static extern int basic_palette_idx_set(IntPtr ircmdHandle, int palette);
 
     [DllImport("libircmd.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int basic_palette_num_get(IntPtr ircmdHandle, out int colorNumber);
+
+    [DllImport("libircmd.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int basic_palette_name_get(IntPtr ircmdHandle, int colorIndex, StringBuilder colorName);
+
+    [DllImport("libircmd.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int basic_point_temp_info_get(IntPtr ircmdHandle, IrcmdPoint pointPos, out float pointTempValue);
+
+    [DllImport("libircmd.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int basic_rect_temp_info_get(IntPtr ircmdHandle, IrcmdRect rectPos, out LineRectTempInfo rectTempInfo);
+
+    [DllImport("libircmd.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int basic_image_brightness_level_set(IntPtr ircmdHandle, int level);
+
+    [DllImport("libircmd.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int basic_current_brightness_level_get(IntPtr ircmdHandle, out int level);
+
+    [DllImport("libircmd.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int basic_image_contrast_level_set(IntPtr ircmdHandle, int level);
+
+    [DllImport("libircmd.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int basic_current_contrast_level_get(IntPtr ircmdHandle, out int level);
+
+    [DllImport("libircmd.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int basic_image_detail_enhance_level_set(IntPtr ircmdHandle, int level);
+
+    [DllImport("libircmd.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int basic_current_detail_enhance_level_get(IntPtr ircmdHandle, out int level);
+
+    [DllImport("libircmd.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int basic_time_noise_reduce_level_set(IntPtr ircmdHandle, int level);
+
+    [DllImport("libircmd.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int basic_time_noise_reduce_level_get(IntPtr ircmdHandle, out int level);
+
+    [DllImport("libircmd.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int basic_space_noise_reduce_level_set(IntPtr ircmdHandle, int level);
+
+    [DllImport("libircmd.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int basic_space_noise_reduce_level_get(IntPtr ircmdHandle, out int level);
+
+    [DllImport("libircmd.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int basic_gamma_rate_set(IntPtr ircmdHandle, int rate);
+
+    [DllImport("libircmd.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int basic_current_gamma_level_get(IntPtr ircmdHandle, out int rate);
+
+    [DllImport("libircmd.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int basic_center_zoom_set(IntPtr ircmdHandle, float scale);
+
+    [DllImport("libircmd.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int basic_center_zoom_get(IntPtr ircmdHandle, out float scale);
+
+    [DllImport("libircmd.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int basic_mirror_and_flip_status_set(IntPtr ircmdHandle, int value);
+
+    [DllImport("libircmd.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int basic_mirror_and_flip_status_get(IntPtr ircmdHandle, out int value);
+
+    [DllImport("libircmd.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int basic_scene_mode_set(IntPtr ircmdHandle, int mode);
+
+    [DllImport("libircmd.dll", CallingConvention = CallingConvention.Cdecl)]
+    public static extern int basic_scene_mode_get(IntPtr ircmdHandle, out int mode);
+
+    [DllImport("libircmd.dll", CallingConvention = CallingConvention.Cdecl)]
     public static extern int basic_preview_start(IntPtr ircmdHandle, VideoOutputInfo info);
 
     [DllImport("libircmd.dll", CallingConvention = CallingConvention.Cdecl)]
@@ -862,15 +1487,17 @@ internal sealed class VideoGateway
     private bool _streamRunning;
     private int _streamWidth;
     private int _streamHeight;
+    private int _streamFps;
     private string? _lastError;
 
-    public void NotifyStreamStarted(int width, int height)
+    public void NotifyStreamStarted(int width, int height, int fps)
     {
         lock (_sync)
         {
             _streamRunning = true;
             _streamWidth = width;
             _streamHeight = height;
+            _streamFps = fps <= 0 ? 30 : fps;
             _frameCounter = 0;
             _latestJpeg = null;
             _lastError = null;
@@ -884,6 +1511,7 @@ internal sealed class VideoGateway
             _streamRunning = false;
             _streamWidth = 0;
             _streamHeight = 0;
+            _streamFps = 0;
             _latestJpeg = null;
             _lastError = error;
         }
@@ -918,6 +1546,7 @@ internal sealed class VideoGateway
                 running = _streamRunning,
                 width = _streamWidth,
                 height = _streamHeight,
+                fps = _streamFps,
                 frames = _frameCounter,
                 lastFrameAt = _lastFrameAt == DateTime.MinValue ? null : _lastFrameAt.ToString("o"),
                 lastError = _lastError
@@ -938,9 +1567,11 @@ internal sealed class VideoGateway
         while (!cancel.IsCancellationRequested)
         {
             byte[]? jpeg;
+            int streamFps;
             lock (_sync)
             {
                 jpeg = _latestJpeg;
+                streamFps = _streamFps <= 0 ? 30 : _streamFps;
             }
 
             if (jpeg == null)
@@ -957,7 +1588,7 @@ internal sealed class VideoGateway
                 await ctx.Response.Body.WriteAsync(jpeg, cancel);
                 await ctx.Response.Body.WriteAsync(crlf, cancel);
                 await ctx.Response.Body.FlushAsync(cancel);
-                await Task.Delay(33, cancel);
+                await Task.Delay(Math.Max(1, 1000 / streamFps), cancel);
             }
             catch
             {
@@ -967,7 +1598,23 @@ internal sealed class VideoGateway
     }
 }
 
+internal sealed record PaletteItem(int Index, string Name);
 internal sealed record ConnectRequest(uint? Pid, uint? Vid, uint? Index);
 internal sealed record CommandRequest(string Command, int? Value);
+internal sealed record PaletteRequest(string? Name, int? Index);
+internal sealed record PointTempRequest(int X, int Y);
+internal sealed record ImageSettingsRequest(
+    int? Brightness,
+    int? Contrast,
+    int? Snr,
+    int? Tnr,
+    int? Dde,
+    int? Gamma,
+    float? Zoom,
+    bool? Mirror,
+    bool? Flip,
+    int? SceneMode,
+    string? PaletteName,
+    int? PaletteIndex);
 internal sealed record VideoStartRequest(int? Width, int? Height, int? Fps, bool? IncludeTemp, int? InfoLines, int? Mode, int? TimeoutMs, bool? SendPreviewCmd);
 internal sealed record ApiResult(bool Success, string Message, object? Data = null, int? Code = null);

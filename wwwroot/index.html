@@ -5,108 +5,204 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Thermal Camera Portal</title>
   <style>
-    body { font-family: Arial, sans-serif; margin: 24px; max-width: 1100px; }
-    .card { border: 1px solid #ddd; border-radius: 10px; padding: 16px; margin-bottom: 16px; }
-    .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
-    input, select, button { padding: 8px; }
-    button { cursor: pointer; }
-    pre { background: #111; color: #d6ffd6; padding: 12px; border-radius: 8px; overflow: auto; min-height: 200px; }
+    body { font-family: Arial, sans-serif; margin: 20px; max-width: 1300px; background: #f5f7fb; }
+    h1 { margin-bottom: 8px; }
     .small { color: #555; font-size: 13px; }
-    .preview { background: #000; border-radius: 8px; padding: 8px; display: inline-block; }
-    .preview img { display: block; max-width: 100%; height: auto; min-height: 240px; min-width: 320px; }
-    .preview .placeholder { color: #888; padding: 60px 30px; text-align: center; }
+    .layout { display: grid; grid-template-columns: 400px 1fr; gap: 16px; align-items: start; }
+    .card { border: 1px solid #d8deea; border-radius: 10px; padding: 14px; background: #fff; margin-bottom: 14px; }
+    .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
+    .row label { min-width: 92px; color: #3d4a62; font-size: 13px; }
+    input, select, button { padding: 7px 8px; border: 1px solid #c7d1e4; border-radius: 4px; }
+    button { cursor: pointer; background: #edf2ff; }
+    button:hover { background: #e2eaff; }
+    .split { display: grid; grid-template-columns: 1fr 56px; gap: 8px; align-items: center; width: 100%; }
+    .split input[type="range"] { width: 100%; }
+    .split input[type="number"] { width: 56px; padding: 4px; }
+    .preview { background: #000; border-radius: 8px; padding: 8px; display: flex; justify-content: center; align-items: center; width: 100%; box-sizing: border-box; min-height: 520px; overflow: auto; position: relative; }
+    .preview img { display: block; width: auto; max-width: 100%; height: auto; border-radius: 6px; }
+    .preview .placeholder { color: #aaa; text-align: center; padding: 180px 20px; }
+    .point-marker { position: absolute; width: 14px; height: 14px; border: 2px solid #ff3636; border-radius: 50%; box-shadow: 0 0 0 2px #fff; pointer-events: none; transform: translate(-50%, -50%); display: none; }
+    .cursor-chip { position: absolute; pointer-events: none; background: rgba(20, 20, 20, 0.85); color: #fff; border: 1px solid #5f79ff; border-radius: 4px; padding: 3px 6px; font-size: 12px; transform: translate(10px, -20px); display: none; white-space: nowrap; }
+    .crosshair-v { position: absolute; top: 8px; bottom: 8px; width: 1px; background: rgba(255, 255, 255, 0.55); pointer-events: none; display: none; }
+    .crosshair-h { position: absolute; left: 8px; right: 8px; height: 1px; background: rgba(255, 255, 255, 0.55); pointer-events: none; display: none; }
     .status-pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; background: #eee; }
     .status-pill.live { background: #d6ffd6; color: #1a6b1a; }
+    .status-pill.err { background: #ffd6d6; color: #8a1b1b; }
+    pre { background: #111; color: #d6ffd6; padding: 12px; border-radius: 8px; overflow: auto; min-height: 180px; max-height: 420px; }
+    .check-wrap { display: flex; gap: 10px; align-items: center; }
   </style>
 </head>
 <body>
   <h1>Thermal Camera Web Portal</h1>
-  <p class="small">Connect camera, send SDK commands, and read responses from browser.</p>
+  <p class="small">Upgraded preview quality and SDK-like image parameter controls.</p>
 
-  <div class="card">
-    <h3>1) Connect Camera (Control Channel)</h3>
-    <div class="row">
-      <label>PID</label>
-      <input id="pid" value="0x43E2">
-      <label>VID</label>
-      <input id="vid" value="0x3474">
-      <label>Index</label>
-      <input id="idx" type="number" value="0" min="0">
-      <button id="connectBtn">Connect / Start</button>
-      <button id="disconnectBtn">Disconnect</button>
-    </div>
-  </div>
+  <div class="layout">
+    <div>
+      <div class="card">
+        <h3>Camera Link</h3>
+        <div class="row">
+          <label>PID</label><input id="pid" value="0x43E2">
+          <label>VID</label><input id="vid" value="0x3474">
+          <label>Index</label><input id="idx" type="number" value="0" min="0">
+        </div>
+        <div class="row">
+          <button id="connectBtn">Connect</button>
+          <button id="disconnectBtn">Disconnect</button>
+          <button id="refreshSettingsBtn">Read Settings</button>
+        </div>
+      </div>
 
-  <div class="card">
-    <h3>2) Live Video Preview (SDK stream)</h3>
-    <div class="row">
-      <label>Width</label>
-      <input id="videoW" type="number" value="640" min="0" style="width:80px">
-      <label>Image Height</label>
-      <input id="videoH" type="number" value="512" min="0" style="width:80px">
-      <label>FPS</label>
-      <input id="videoFps" type="number" value="60" min="1" style="width:60px">
-      <label>Mode</label>
-      <select id="videoMode">
-        <option value="-1" selected>-1: auto (let SDK pick)</option>
-        <option value="3">3: HG 60Hz IMG</option>
-        <option value="2">2: HHG 30Hz IMG</option>
-        <option value="0">0: LG 30Hz TEMP</option>
-        <option value="1">1: HG 30Hz TEMP</option>
-      </select>
-      <label>Timeout ms</label>
-      <input id="videoTimeout" type="number" value="5000" min="500" style="width:80px">
-      <label>Info lines</label>
-      <input id="videoInfo" type="number" value="0" min="0" style="width:60px">
-      <label><input id="videoTemp" type="checkbox"> include temp</label>
-      <label><input id="videoSendPreview" type="checkbox"> send preview cmd</label>
-      <button id="videoStartBtn">Start Preview</button>
-      <button id="videoStopBtn">Stop Preview</button>
-      <span id="videoStatus" class="status-pill">stopped</span>
-    </div>
-    <div class="preview">
-      <div id="previewPlaceholder" class="placeholder">No preview running. Click "Start Preview".</div>
-      <img id="previewImg" style="display:none" alt="Live preview">
-    </div>
-    <p class="small">
-      Defaults for WN2640BULK / TIFSC640 (PID 0x43E2): 640x512 YUYV @ 60fps, mode auto, no info lines, <b>no preview command</b> (camera is auto-image).<br>
-      If you have the variant with 2 info lines (WN2640T profile): set Image Height 512, Info lines 2, FPS 30.<br>
-      Only check "send preview cmd" for non-auto cameras.
-    </p>
-  </div>
+      <div class="card">
+        <h3>Image Parameter</h3>
+        <div class="row"><label>Brightness</label><div class="split"><input id="brightness" type="range" min="0" max="100" value="50"><input id="brightnessVal" type="number" min="0" max="100" value="50"></div></div>
+        <div class="row"><label>Contrast</label><div class="split"><input id="contrast" type="range" min="0" max="100" value="60"><input id="contrastVal" type="number" min="0" max="100" value="60"></div></div>
+        <div class="row"><label>SNR</label><div class="split"><input id="snr" type="range" min="0" max="100" value="100"><input id="snrVal" type="number" min="0" max="100" value="100"></div></div>
+        <div class="row"><label>TNR</label><div class="split"><input id="tnr" type="range" min="0" max="100" value="50"><input id="tnrVal" type="number" min="0" max="100" value="50"></div></div>
+        <div class="row"><label>DDE</label><div class="split"><input id="dde" type="range" min="0" max="100" value="63"><input id="ddeVal" type="number" min="0" max="100" value="63"></div></div>
+        <div class="row"><label>Gamma</label><div class="split"><input id="gamma" type="range" min="0" max="100" value="50"><input id="gammaVal" type="number" min="0" max="100" value="50"></div></div>
+        <div class="row"><label>Zoom</label><div class="split"><input id="zoom" type="range" min="0" max="8" step="0.1" value="0"><input id="zoomVal" type="number" min="0" max="8" step="0.1" value="0"></div></div>
+        <div class="row">
+          <label>Mirror/Flip</label>
+          <div class="check-wrap">
+            <label><input id="mirror" type="checkbox"> mirror</label>
+            <label><input id="flip" type="checkbox"> flip</label>
+          </div>
+        </div>
+        <div class="row">
+          <label>Scene mode</label>
+          <select id="sceneMode">
+            <option value="0">0</option><option value="1">1</option><option value="2">2</option><option value="3">3</option>
+            <option value="4" selected>4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option>
+            <option value="8">8</option><option value="9">9</option><option value="10">10</option><option value="11">11</option>
+          </select>
+        </div>
+        <div class="row">
+          <label>Palette</label>
+          <select id="paletteName">
+            <option>white_hot</option>
+            <option>sepia</option>
+            <option selected>rainbow</option>
+            <option>ironhead</option>
+            <option>glimmer</option>
+            <option>aurora</option>
+            <option>red_hot</option>
+            <option>jungle</option>
+            <option>medical</option>
+            <option>black_hot</option>
+          </select>
+        </div>
+        <div class="row">
+          <button id="applyImageBtn">Apply Image Settings</button>
+          <button id="applyPaletteBtn">Apply Palette</button>
+        </div>
+      </div>
 
-  <div class="card">
-    <h3>3) Send Command</h3>
-    <div class="row">
-      <select id="command">
-        <option value="get-name">get-name</option>
-        <option value="get-fw">get-fw</option>
-        <option value="get-temp">get-temp</option>
-        <option value="get-fps">get-fps</option>
-        <option value="set-fps">set-fps</option>
-        <option value="ffc">ffc</option>
-        <option value="get-palette">get-palette</option>
-        <option value="set-palette">set-palette</option>
-      </select>
-      <label>Value (for set-fps / set-palette)</label>
-      <input id="value" type="number" placeholder="example: 60">
-      <button id="sendBtn">Send</button>
+      <div class="card">
+        <h3>Preview Stream</h3>
+        <div class="row">
+          <label>Width</label><input id="videoW" type="number" value="640" min="1" style="width:80px">
+          <label>Height</label><input id="videoH" type="number" value="512" min="1" style="width:80px">
+          <label>FPS</label><input id="videoFps" type="number" value="60" min="1" style="width:70px">
+        </div>
+        <div class="row">
+          <label>Timeout ms</label><input id="videoTimeout" type="number" value="5000" min="500" style="width:100px">
+          <label>Info lines</label><input id="videoInfo" type="number" value="0" min="0" style="width:70px">
+          <label><input id="videoTemp" type="checkbox"> include temp</label>
+        </div>
+        <div class="row">
+          <label>Mode</label>
+          <select id="videoMode">
+            <option value="-1" selected>-1 auto</option>
+            <option value="3">3 HG 60Hz IMG</option>
+            <option value="2">2 HHG 30Hz IMG</option>
+            <option value="0">0 LG 30Hz TEMP</option>
+            <option value="1">1 HG 30Hz TEMP</option>
+          </select>
+          <label><input id="videoSendPreview" type="checkbox"> send preview cmd</label>
+        </div>
+        <div class="row">
+          <button id="videoStartBtn">Start Preview</button>
+          <button id="videoStopBtn">Stop Preview</button>
+          <span id="videoStatus" class="status-pill">stopped</span>
+        </div>
+      </div>
     </div>
-  </div>
 
-  <div class="card">
-    <h3>Response Log</h3>
-    <pre id="log"></pre>
+    <div>
+      <div class="card">
+        <h3>Live Preview</h3>
+        <div class="preview">
+          <div id="previewPlaceholder" class="placeholder">No preview running. Click Start Preview.</div>
+          <img id="previewImg" style="display:none" alt="Live preview">
+          <div id="crosshairV" class="crosshair-v"></div>
+          <div id="crosshairH" class="crosshair-h"></div>
+          <div id="pointMarker" class="point-marker"></div>
+          <div id="cursorChip" class="cursor-chip"></div>
+        </div>
+        <p class="small" id="videoStatusText"></p>
+        <p class="small" id="pointTempText">Click live preview to read point temperature.</p>
+      </div>
+
+      <div class="card">
+        <h3>Response Log</h3>
+        <pre id="log"></pre>
+      </div>
+    </div>
   </div>
 
   <script>
     const logNode = document.getElementById("log");
+    const pid = document.getElementById("pid");
+    const vid = document.getElementById("vid");
+    const idx = document.getElementById("idx");
+    const connectBtn = document.getElementById("connectBtn");
+    const disconnectBtn = document.getElementById("disconnectBtn");
+    const refreshSettingsBtn = document.getElementById("refreshSettingsBtn");
+    const applyImageBtn = document.getElementById("applyImageBtn");
+    const applyPaletteBtn = document.getElementById("applyPaletteBtn");
+    const videoStartBtn = document.getElementById("videoStartBtn");
+    const videoStopBtn = document.getElementById("videoStopBtn");
+    const paletteName = document.getElementById("paletteName");
+    const sceneMode = document.getElementById("sceneMode");
+    const mirror = document.getElementById("mirror");
+    const flip = document.getElementById("flip");
+    const brightness = document.getElementById("brightness");
+    const brightnessVal = document.getElementById("brightnessVal");
+    const contrast = document.getElementById("contrast");
+    const contrastVal = document.getElementById("contrastVal");
+    const snr = document.getElementById("snr");
+    const snrVal = document.getElementById("snrVal");
+    const tnr = document.getElementById("tnr");
+    const tnrVal = document.getElementById("tnrVal");
+    const dde = document.getElementById("dde");
+    const ddeVal = document.getElementById("ddeVal");
+    const gamma = document.getElementById("gamma");
+    const gammaVal = document.getElementById("gammaVal");
+    const zoom = document.getElementById("zoom");
+    const zoomVal = document.getElementById("zoomVal");
+    const videoW = document.getElementById("videoW");
+    const videoH = document.getElementById("videoH");
+    const videoFps = document.getElementById("videoFps");
+    const videoTimeout = document.getElementById("videoTimeout");
+    const videoInfo = document.getElementById("videoInfo");
+    const videoTemp = document.getElementById("videoTemp");
+    const videoMode = document.getElementById("videoMode");
+    const videoSendPreview = document.getElementById("videoSendPreview");
+    const previewImg = document.getElementById("previewImg");
+    const previewBox = previewImg.parentElement;
+    const previewPlaceholder = document.getElementById("previewPlaceholder");
+    const crosshairV = document.getElementById("crosshairV");
+    const crosshairH = document.getElementById("crosshairH");
+    const pointMarker = document.getElementById("pointMarker");
+    const cursorChip = document.getElementById("cursorChip");
+    const videoStatus = document.getElementById("videoStatus");
+    const videoStatusText = document.getElementById("videoStatusText");
+    const pointTempText = document.getElementById("pointTempText");
+    let paletteIndexByName = {};
 
     function parseHexOrDec(value) {
       const text = String(value).trim().toLowerCase();
-      if (text.startsWith("0x")) {
-        return Number.parseInt(text.slice(2), 16);
-      }
+      if (text.startsWith("0x")) return Number.parseInt(text.slice(2), 16);
       return Number.parseInt(text, 10);
     }
 
@@ -116,117 +212,307 @@
       logNode.textContent = line + logNode.textContent;
     }
 
-    async function postJson(url, body) {
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body)
-      });
+    async function requestJson(url, method = "GET", body = null) {
+      const init = { method, headers: {} };
+      if (body !== null) {
+        init.headers["Content-Type"] = "application/json";
+        init.body = JSON.stringify(body);
+      }
+      const res = await fetch(url, init);
       const raw = await res.text();
       let data = {};
-      try {
-        data = raw ? JSON.parse(raw) : {};
-      } catch {
-        data = { success: false, message: raw || "Unknown server error" };
-      }
-      if (!res.ok) {
-        throw data;
-      }
+      try { data = raw ? JSON.parse(raw) : {}; }
+      catch { data = { success: false, message: raw || "Unknown server error" }; }
+      if (!res.ok) throw data;
       return data;
     }
 
-    document.getElementById("connectBtn").addEventListener("click", async () => {
-      try {
-        const payload = {
-          pid: parseHexOrDec(document.getElementById("pid").value),
-          vid: parseHexOrDec(document.getElementById("vid").value),
-          index: Number.parseInt(document.getElementById("idx").value, 10)
-        };
-        const data = await postJson("/api/camera/connect", payload);
-        logLine("CONNECT OK", data);
-      } catch (err) {
-        logLine("CONNECT ERROR", err);
-      }
-    });
+    function bindRange(id) {
+      const range = document.getElementById(id);
+      const value = document.getElementById(id + "Val");
+      range.addEventListener("input", () => { value.value = range.value; });
+      value.addEventListener("input", () => { range.value = value.value; });
+    }
 
-    document.getElementById("disconnectBtn").addEventListener("click", async () => {
-      try {
-        const data = await postJson("/api/camera/disconnect", {});
-        logLine("DISCONNECT OK", data);
-      } catch (err) {
-        logLine("DISCONNECT ERROR", err);
-      }
-    });
+    function normalizePaletteName(value) {
+      return String(value || "").toLowerCase().replace(/[\s_-]/g, "");
+    }
 
-    document.getElementById("sendBtn").addEventListener("click", async () => {
-      try {
-        const command = document.getElementById("command").value;
-        const rawValue = document.getElementById("value").value.trim();
-        const body = { command };
-        if (rawValue !== "") {
-          body.value = Number.parseInt(rawValue, 10);
-        }
-        const data = await postJson("/api/camera/command", body);
-        logLine(`COMMAND OK (${command})`, data);
-      } catch (err) {
-        logLine("COMMAND ERROR", err);
-      }
-    });
+    ["brightness", "contrast", "snr", "tnr", "dde", "gamma", "zoom"].forEach(bindRange);
 
-    const previewImg = document.getElementById("previewImg");
-    const previewPlaceholder = document.getElementById("previewPlaceholder");
-    const videoStatus = document.getElementById("videoStatus");
-
-    function showPreviewLive(running) {
+    function showPreviewLive(running, hasError = false) {
       if (running) {
         previewImg.src = "/api/video/stream?ts=" + Date.now();
         previewImg.style.display = "block";
         previewPlaceholder.style.display = "none";
         videoStatus.textContent = "live";
         videoStatus.classList.add("live");
+        videoStatus.classList.remove("err");
       } else {
         previewImg.removeAttribute("src");
         previewImg.style.display = "none";
         previewPlaceholder.style.display = "block";
-        videoStatus.textContent = "stopped";
+        pointMarker.style.display = "none";
+        cursorChip.style.display = "none";
+        crosshairV.style.display = "none";
+        crosshairH.style.display = "none";
+        videoStatus.textContent = hasError ? "error" : "stopped";
         videoStatus.classList.remove("live");
+        videoStatus.classList.toggle("err", hasError);
       }
     }
 
-    document.getElementById("videoStartBtn").addEventListener("click", async () => {
+    function getPointFromMouseEvent(evt) {
+      if (previewImg.style.display === "none" || !previewImg.naturalWidth || !previewImg.naturalHeight) {
+        return null;
+      }
+      const imgRect = previewImg.getBoundingClientRect();
+      const localX = evt.clientX - imgRect.left;
+      const localY = evt.clientY - imgRect.top;
+      if (localX < 0 || localY < 0 || localX > imgRect.width || localY > imgRect.height) {
+        return null;
+      }
+      const x = Math.max(0, Math.min(previewImg.naturalWidth - 1, Math.round(localX * previewImg.naturalWidth / imgRect.width)));
+      const y = Math.max(0, Math.min(previewImg.naturalHeight - 1, Math.round(localY * previewImg.naturalHeight / imgRect.height)));
+      const boxRect = previewBox.getBoundingClientRect();
+      const boxX = evt.clientX - boxRect.left;
+      const boxY = evt.clientY - boxRect.top;
+      return { x, y, boxX, boxY };
+    }
+
+    function onPreviewMove(evt) {
+      const point = getPointFromMouseEvent(evt);
+      if (!point) {
+        cursorChip.style.display = "none";
+        return;
+      }
+      cursorChip.style.left = `${point.boxX}px`;
+      cursorChip.style.top = `${point.boxY}px`;
+      cursorChip.textContent = `x:${point.x}, y:${point.y}`;
+      cursorChip.style.display = "block";
+      crosshairV.style.left = `${point.boxX}px`;
+      crosshairH.style.top = `${point.boxY}px`;
+      crosshairV.style.display = "block";
+      crosshairH.style.display = "block";
+    }
+
+    function onPreviewLeave() {
+      cursorChip.style.display = "none";
+      crosshairV.style.display = "none";
+      crosshairH.style.display = "none";
+    }
+
+    async function onPreviewClick(evt) {
+      const point = getPointFromMouseEvent(evt);
+      if (!point) {
+        return;
+      }
+
+      const { x, y, boxX, boxY } = point;
+      pointMarker.style.left = `${boxX}px`;
+      pointMarker.style.top = `${boxY}px`;
+      pointMarker.style.display = "block";
+      cursorChip.style.left = `${boxX}px`;
+      cursorChip.style.top = `${boxY}px`;
+      cursorChip.style.display = "block";
+
+      try {
+        const data = await requestJson("/api/temperature/point", "POST", { x, y });
+        const temp = Number(data?.data?.tempC);
+        const pointRaw = Number(data?.data?.pointTempRaw);
+        const area = data?.data?.areaSize || "5x5";
+        const measuredX = data?.data?.measuredX;
+        const measuredY = data?.data?.measuredY;
+        const method = data?.data?.source || "Camera SDK";
+        pointTempText.textContent = `Point (${x}, ${y}) direct SDK temp: ${temp.toFixed(2)} C | raw point: ${pointRaw.toFixed(2)} C | area (SDK): ${area} | measured@(${measuredX}, ${measuredY}) | ${method}`;
+        cursorChip.textContent = `x:${x}, y:${y}, ${temp.toFixed(2)} C`;
+      } catch (err) {
+        pointTempText.textContent = `Point (${x}, ${y}) temperature read failed`;
+        cursorChip.textContent = `x:${x}, y:${y}, temp read failed`;
+        logLine("POINT TEMP ERROR", err);
+      }
+    }
+
+    async function refreshVideoStatus() {
+      try {
+        const s = await requestJson("/api/video/status");
+        const running = !!s.running;
+        showPreviewLive(running, !running && !!s.lastError);
+        const fps = s.fps ? `@ ${s.fps}fps` : "";
+        videoStatusText.textContent = running
+          ? `Streaming ${s.width}x${s.height} ${fps}, frames: ${s.frames}`
+          : (s.lastError ? `Stream error: ${s.lastError}` : "Stream stopped.");
+      } catch {}
+    }
+
+    async function refreshPalettes() {
+      try {
+        const data = await requestJson("/api/camera/palettes");
+        if (!data.data || !Array.isArray(data.data.palettes)) return;
+        const sdkPalettes = data.data.palettes.map((p) => ({
+          index: p.index,
+          normalized: normalizePaletteName(p.name)
+        }));
+        const indexByNormalized = {};
+        for (const p of sdkPalettes) indexByNormalized[p.normalized] = p.index;
+        const canonical = ["whitehot", "sepia", "rainbow", "ironhead", "glimmer", "aurora", "redhot", "jungle", "medical", "blackhot"];
+        const hintByCanonical = {
+          whitehot: ["whitehot", "white"],
+          sepia: ["sepia"],
+          rainbow: ["rainbow"],
+          ironhead: ["iron", "hotiron"],
+          glimmer: ["glimmer"],
+          aurora: ["aurora", "aroura", "auroura"],
+          redhot: ["redhot", "red"],
+          jungle: ["jungle"],
+          medical: ["medical", "med"],
+          blackhot: ["blackhot", "black"]
+        };
+        paletteIndexByName = {};
+        for (const key of canonical) {
+          let idx = indexByNormalized[key];
+          if (idx == null) {
+            const hints = hintByCanonical[key] || [key];
+            const match = sdkPalettes.find((p) => hints.some((h) => p.normalized.includes(h)));
+            if (match) idx = match.index;
+          }
+          if (idx == null) {
+            const fallback = sdkPalettes.slice().sort((a, b) => a.index - b.index)[canonical.indexOf(key)];
+            if (fallback) idx = fallback.index;
+          }
+          if (idx != null) paletteIndexByName[key] = idx;
+        }
+
+        if (data.data.currentName) {
+          const wanted = normalizePaletteName(data.data.currentName);
+          const match = Array.from(paletteName.options).find((o) => normalizePaletteName(o.value) === wanted);
+          if (match) paletteName.value = match.value;
+        }
+        logLine("PALETTES READ", data);
+      } catch (err) {
+        logLine("PALETTES READ ERROR", err);
+      }
+    }
+
+    async function refreshImageSettings() {
+      try {
+        const data = await requestJson("/api/camera/image-settings");
+        const s = data.data || {};
+        if (s.brightness != null) { brightness.value = s.brightness; brightnessVal.value = s.brightness; }
+        if (s.contrast != null) { contrast.value = s.contrast; contrastVal.value = s.contrast; }
+        if (s.snr != null) { snr.value = s.snr; snrVal.value = s.snr; }
+        if (s.tnr != null) { tnr.value = s.tnr; tnrVal.value = s.tnr; }
+        if (s.dde != null) { dde.value = s.dde; ddeVal.value = s.dde; }
+        if (s.gamma != null) { gamma.value = s.gamma; gammaVal.value = s.gamma; }
+        if (s.zoom != null) { zoom.value = s.zoom; zoomVal.value = s.zoom; }
+        if (s.sceneMode != null) sceneMode.value = s.sceneMode;
+        if (typeof s.mirror === "boolean") mirror.checked = s.mirror;
+        if (typeof s.flip === "boolean") flip.checked = s.flip;
+        if (s.paletteName) {
+          const wanted = normalizePaletteName(s.paletteName);
+          const match = Array.from(paletteName.options).find((o) => normalizePaletteName(o.value) === wanted);
+          if (match) paletteName.value = match.value;
+        }
+        logLine("IMAGE SETTINGS READ", data);
+      } catch (err) {
+        logLine("IMAGE SETTINGS READ ERROR", err);
+      }
+    }
+
+    connectBtn.addEventListener("click", async () => {
+      try {
+        const payload = { pid: parseHexOrDec(pid.value), vid: parseHexOrDec(vid.value), index: Number.parseInt(idx.value, 10) || 0 };
+        const data = await requestJson("/api/camera/connect", "POST", payload);
+        logLine("CONNECT OK", data);
+        await refreshPalettes();
+        await refreshImageSettings();
+        await refreshTemperatureConfig();
+      } catch (err) { logLine("CONNECT ERROR", err); }
+    });
+
+    disconnectBtn.addEventListener("click", async () => {
+      try {
+        const data = await requestJson("/api/camera/disconnect", "POST", {});
+        logLine("DISCONNECT OK", data);
+      } catch (err) { logLine("DISCONNECT ERROR", err); }
+    });
+
+    refreshSettingsBtn.addEventListener("click", async () => {
+      await refreshPalettes();
+      await refreshImageSettings();
+    });
+
+    applyPaletteBtn.addEventListener("click", async () => {
+      try {
+        const key = normalizePaletteName(paletteName.value);
+        const data = await requestJson("/api/camera/palette", "POST", { name: paletteName.value, index: paletteIndexByName[key] ?? null });
+        logLine("PALETTE APPLY OK", data);
+        await refreshImageSettings();
+      } catch (err) { logLine("PALETTE APPLY ERROR", err); }
+    });
+
+    applyImageBtn.addEventListener("click", async () => {
       try {
         const body = {
-          width: Number.parseInt(document.getElementById("videoW").value, 10) || 640,
-          height: Number.parseInt(document.getElementById("videoH").value, 10) || 512,
-          fps: Number.parseInt(document.getElementById("videoFps").value, 10) || 60,
-          includeTemp: document.getElementById("videoTemp").checked,
-          infoLines: Number.parseInt(document.getElementById("videoInfo").value, 10) || 0,
-          mode: Number.parseInt(document.getElementById("videoMode").value, 10),
-          timeoutMs: Number.parseInt(document.getElementById("videoTimeout").value, 10) || 5000,
-          sendPreviewCmd: document.getElementById("videoSendPreview").checked
+          brightness: Number.parseInt(brightnessVal.value, 10),
+          contrast: Number.parseInt(contrastVal.value, 10),
+          snr: Number.parseInt(snrVal.value, 10),
+          tnr: Number.parseInt(tnrVal.value, 10),
+          dde: Number.parseInt(ddeVal.value, 10),
+          gamma: Number.parseInt(gammaVal.value, 10),
+          zoom: Number.parseFloat(zoomVal.value),
+          mirror: mirror.checked,
+          flip: flip.checked,
+          sceneMode: Number.parseInt(sceneMode.value, 10),
+          paletteName: paletteName.value,
+          paletteIndex: paletteIndexByName[normalizePaletteName(paletteName.value)] ?? null
         };
-        const data = await postJson("/api/video/start", body);
-        logLine("VIDEO START OK", data);
-        showPreviewLive(true);
+        const data = await requestJson("/api/camera/image-settings", "POST", body);
+        logLine("IMAGE SETTINGS APPLY OK", data);
       } catch (err) {
-        logLine("VIDEO START ERROR", err);
-        showPreviewLive(false);
+        logLine("IMAGE SETTINGS APPLY ERROR", err);
       }
     });
 
-    document.getElementById("videoStopBtn").addEventListener("click", async () => {
+    videoStartBtn.addEventListener("click", async () => {
       try {
-        const data = await postJson("/api/video/stop", {});
+        const body = {
+          width: Number.parseInt(videoW.value, 10) || 640,
+          height: Number.parseInt(videoH.value, 10) || 512,
+          fps: Number.parseInt(videoFps.value, 10) || 60,
+          includeTemp: videoTemp.checked,
+          infoLines: Number.parseInt(videoInfo.value, 10) || 0,
+          mode: Number.parseInt(videoMode.value, 10),
+          timeoutMs: Number.parseInt(videoTimeout.value, 10) || 5000,
+          sendPreviewCmd: videoSendPreview.checked
+        };
+        const data = await requestJson("/api/video/start", "POST", body);
+        logLine("VIDEO START OK", data);
+        await refreshVideoStatus();
+      } catch (err) {
+        logLine("VIDEO START ERROR", err);
+        showPreviewLive(false, true);
+      }
+    });
+
+    videoStopBtn.addEventListener("click", async () => {
+      try {
+        const data = await requestJson("/api/video/stop", "POST", {});
         logLine("VIDEO STOP OK", data);
       } catch (err) {
         logLine("VIDEO STOP ERROR", err);
       } finally {
-        showPreviewLive(false);
+        await refreshVideoStatus();
       }
     });
 
-    fetch("/api/health")
-      .then((res) => res.json())
+    previewImg.addEventListener("click", onPreviewClick);
+    previewImg.addEventListener("mousemove", onPreviewMove);
+    previewImg.addEventListener("mouseleave", onPreviewLeave);
+
+    setInterval(refreshVideoStatus, 2000);
+
+    requestJson("/api/health")
       .then((data) => logLine("PORTAL READY", data))
       .catch((err) => logLine("HEALTH ERROR", err));
   </script>
